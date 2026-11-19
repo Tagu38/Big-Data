@@ -1,0 +1,73 @@
+services:
+  streamlab-postgres:
+    image: postgres:16-alpine
+    container_name: streamlab-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: streamlab_user
+      POSTGRES_PASSWORD: streamlab_pass
+      POSTGRES_DB: streamlab_relacional
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      PGCLIENTENCODING: UTF8
+    command:
+      - "postgres"
+      - "-c"
+      - "client_encoding=UTF8"
+      - "-c"
+      - "lc_messages=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db/postgres/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U streamlab_user -d streamlab_relacional"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - streamlab-net
+
+  streamlab-mongo:
+    image: mongo:7.0
+    container_name: streamlab-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: streamlab_admin
+      MONGO_INITDB_ROOT_PASSWORD: streamlab_pass
+      MONGO_INITDB_DATABASE: streamlab_nosql
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./init-db/mongo/01_init.js:/docker-entrypoint-initdb.d/01_init.js:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "-u",
+          "streamlab_admin",
+          "-p",
+          "streamlab_pass",
+          "--authenticationDatabase",
+          "admin",
+          "--eval",
+          "db.adminCommand('ping').ok"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - streamlab-net
+
+volumes:
+  postgres_data:
+  mongo_data:
+
+networks:
+  streamlab-net:
+    driver: bridge
