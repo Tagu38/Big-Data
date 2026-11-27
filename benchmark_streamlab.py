@@ -58,7 +58,7 @@ except ImportError:
 # Configuración de conexión a contenedores Docker locales (usando IPv4 explícito)
 PG_CONFIG = {
     "host": "127.0.0.1",
-    "port": 5432,
+    "port": 5433,
     "dbname": "streamlab_relacional",
     "user": "streamlab_user",
     "password": "streamlab_pass",
@@ -143,7 +143,7 @@ def format_table(rows: List[List], headers: List[str]) -> str:
     return "\n".join(lines)
 
 
-def conectar_motores(pg_port: int = 5432, mongo_port: int = 27017):
+def conectar_motores(pg_port: int = 5433, mongo_port: int = 27017):
     """Conecta a PostgreSQL y MongoDB manejando codificación UTF-8 en Windows."""
     pg_cfg = dict(PG_CONFIG)
     pg_cfg["port"] = pg_port
@@ -303,8 +303,51 @@ def asegurar_esquema_mongo(mongo_db):
     )
 
 
+NOMBRES_DEMO = [
+    "Valentina", "Matías", "Camila", "Sebastián", "Sofía", "Diego",
+    "Javiera", "Nicolás", "Francisca", " Tomás", "Catalina", "Ignacio",
+    "Martina", "Cristóbal", "Antonia", "Vicente", "Isidora", "Joaquín",
+    "Fernanda", " Martín",
+]
+APELLIDOS_DEMO = [
+    "Rojas", "Muñoz", "Fernández", "Soto", "Morales", "González",
+    "Contreras", "Silva", "Martínez", "Sepúlveda", "Torres", "Araya",
+    "Flores", "Espinoza", "Valenzuela", "Castillo", "Ramírez", "Reyes",
+]
+
+USUARIOS_DESTACADOS = {
+    1: ("Leoniel Gutiérrez", "leoniel.gutierrez@streamlab.cl", "Chile", 3),
+    2: ("Benjamín Aliaga", "benjamin.aliaga@streamlab.cl", "Chile", 4),
+    3: ("Felipe Irribarra", "felipe.irribarra@streamlab.cl", "Chile", 2),
+    4: ("Carlos Sánchez", "carlos.sanchez@streamlab.cl", "Chile", 3),
+}
+
+TITULOS_DESTACADOS = [
+    ("El Algoritmo Infinito", "PELICULA", "Ciencia Ficción", 7200),
+    ("Crónicas de Atacama: Cielo Profundo", "DOCUMENTAL", "Documental", 5400),
+    ("Protocolo Consenso - T1:E1", "SERIE", "Thriller", 3180),
+    ("La Paradoja CAP", "PELICULA", "Ciencia Ficción", 6840),
+    ("Latencia Cero", "PELICULA", "Acción", 6300),
+    ("Nodos en la Tormenta - T2:E4", "SERIE", "Drama", 2940),
+    ("Sombras de Valparaíso", "PELICULA", "Thriller", 6600),
+    ("Arquitectura de lo Invisible", "DOCUMENTAL", "Documental", 4800),
+    ("Réplica Primaria - T1:E8", "SERIE", "Ciencia Ficción", 3300),
+    ("Código Abierto: Revolución Digital", "DOCUMENTAL", "Documental", 5100),
+    ("Frecuencia Austral", "PELICULA", "Drama", 6120),
+    ("Horizonte Eventual", "PELICULA", "Ciencia Ficción", 7500),
+    ("El Último Commit - T3:E2", "SERIE", "Comedia", 1980),
+    ("Transacción Fallida", "PELICULA", "Acción", 5940),
+    (" Cordillera Viva", "DOCUMENTAL", "Documental", 4500),
+    ("Partición Nocturna - T1:E5", "SERIE", "Thriller", 3060),
+    ("Memoria Volátil", "PELICULA", "Drama", 6480),
+    ("Cluster Subterráneo", "PELICULA", "Acción", 6720),
+    (" Guardianes del Pacífico", "DOCUMENTAL", "Documental", 5220),
+    ("Sin Bloqueos - T2:E1", "SERIE", "Comedia", 2100),
+]
+
+
 def generar_datos_base(num_usuarios: int, num_contenidos: int = 120):
-    """Genera estructuras de datos deterministas en memoria para pruebas justas."""
+    """Genera estructuras de datos deterministas en memoria para pruebas justas y demo en vivo."""
     random.seed(42)
     ahora = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
@@ -314,20 +357,17 @@ def generar_datos_base(num_usuarios: int, num_contenidos: int = 120):
     precios_planes = {1: 5.99, 2: 9.99, 3: 14.99, 4: 19.99}
 
     for uid in range(1, num_usuarios + 1):
-        pais = random.choice(PAISES)
         fecha_reg = ahora - datetime.timedelta(days=random.randint(30, 720))
-        usuarios.append(
-            (
-                uid,
-                f"Usuario StreamLab {uid:04d}",
-                f"usuario{uid}@streamlab.cl",
-                pais,
-                fecha_reg,
-                "ACTIVO",
-            )
-        )
+        if uid in USUARIOS_DESTACADOS:
+            nombre, email, pais, plan_id = USUARIOS_DESTACADOS[uid]
+        else:
+            pais = random.choice(PAISES)
+            nombre = f"{random.choice(NOMBRES_DEMO).strip()} {random.choice(APELLIDOS_DEMO)}"
+            email = f"usuario{uid}@streamlab.cl"
+            plan_id = random.choices([1, 2, 3, 4], weights=[20, 45, 25, 10])[0]
 
-        plan_id = random.choices([1, 2, 3, 4], weights=[20, 45, 25, 10])[0]
+        usuarios.append((uid, nombre, email, pais, fecha_reg, "ACTIVO"))
+
         fecha_inicio = (ahora - datetime.timedelta(days=30)).date()
         fecha_renov = (ahora + datetime.timedelta(days=30)).date()
         suscripciones.append((uid, uid, plan_id, fecha_inicio, fecha_renov, True, "VIGENTE"))
@@ -361,12 +401,22 @@ def generar_datos_base(num_usuarios: int, num_contenidos: int = 120):
 
     catalogo = []
     catalogo_dict = {}
+    temas_extra = [
+        "Ciberespacio", "Andes", "Cuántico", "Frontera Sur", "Singularidad",
+        "Órbita", "Red Oscura", "Patagonia", "Centinela", "Nexus",
+    ]
     for cid_num in range(1, num_contenidos + 1):
         cid = f"CNT-{cid_num:04d}"
-        titulo = f"StreamLab Original #{cid_num:03d}: Código Distribuido"
-        tipo = random.choice(TIPOS_CONTENIDO)
-        genero = random.choice(GENEROS)
-        duracion = random.choice([2700, 3600, 5400, 7200])
+        if cid_num <= len(TITULOS_DESTACADOS):
+            t_raw, tipo, genero, duracion = TITULOS_DESTACADOS[cid_num - 1]
+            titulo = t_raw.strip()
+        else:
+            tema = temas_extra[(cid_num - 1) % len(temas_extra)]
+            tipo = random.choice(TIPOS_CONTENIDO)
+            genero = random.choice(GENEROS)
+            duracion = random.choice([2700, 3600, 5400, 7200])
+            sufijo = f"T{((cid_num % 3) + 1)}:E{((cid_num % 8) + 1)}" if tipo == "SERIE" else f"Vol. {(cid_num % 4) + 1}"
+            titulo = f"StreamLab Original #{cid_num:03d}: {tema} ({sufijo})"
         catalogo.append((cid, titulo, tipo, genero, duracion))
         catalogo_dict[cid] = {
             "titulo": titulo,
@@ -387,7 +437,37 @@ def generar_eventos_reproduccion(
     contenidos_ids = list(catalogo_dict.keys())
 
     eventos = []
-    for i in range(num_eventos):
+    # Asegurar historial inicial rico para los perfiles de demostración (IDs 1..4)
+    perfiles_demo = [u for u in (1, 2, 3, 4) if u <= num_usuarios]
+    idx_seed = 0
+    for uid in perfiles_demo:
+        for k in range(min(8, len(contenidos_ids))):
+            if len(eventos) >= num_eventos:
+                break
+            cid = contenidos_ids[(uid * 3 + k) % min(20, len(contenidos_ids))]
+            meta = catalogo_dict[cid]
+            duracion = meta["duracion"]
+            seg_actual = random.randint(int(duracion * 0.12), int(duracion * 0.88))
+            porcentaje = round((seg_actual / duracion) * 100.0, 2)
+            eventos.append(
+                {
+                    "usuario_id": uid,
+                    "contenido_id": cid,
+                    "titulo_contenido": meta["titulo"],
+                    "tipo": meta["tipo"],
+                    "genero": meta["genero"],
+                    "segundo_actual": seg_actual,
+                    "duracion_total_seg": duracion,
+                    "porcentaje_avance": porcentaje,
+                    "dispositivo": DISPOSITIVOS[(uid + k) % len(DISPOSITIVOS)],
+                    "calidad_stream": "4K Ultra HD" if uid in (1, 2, 4) else "1080p Full HD",
+                    "ultima_actualizacion": ahora - datetime.timedelta(seconds=(40 - idx_seed)),
+                }
+            )
+            idx_seed += 1
+
+    restantes = max(0, num_eventos - len(eventos))
+    for i in range(restantes):
         uid = random.randint(1, num_usuarios)
         cid = random.choice(contenidos_ids)
         meta = catalogo_dict[cid]
@@ -396,7 +476,7 @@ def generar_eventos_reproduccion(
         porcentaje = round((seg_actual / duracion) * 100.0, 2)
         dispositivo = random.choice(DISPOSITIVOS)
         calidad = random.choice(CALIDADES)
-        ts = ahora - datetime.timedelta(seconds=(num_eventos - i))
+        ts = ahora - datetime.timedelta(seconds=(restantes - i + 60))
 
         eventos.append(
             {
@@ -600,13 +680,7 @@ def benchmark_pulsos_tiempo_real(
         ts_inicio = time.perf_counter()
         col_mongo.update_one(
             {"usuario_id": e["usuario_id"], "contenido_id": e["contenido_id"]},
-            {
-                "$set": {
-                    "segundo_actual": e["segundo_actual"],
-                    "porcentaje_avance": e["porcentaje_avance"],
-                    "ultima_actualizacion": e["ultima_actualizacion"],
-                }
-            },
+            {"$set": e},
             upsert=True,
         )
         latencias_mongo.append((time.perf_counter() - ts_inicio) * 1000.0)
@@ -872,8 +946,8 @@ def main():
     parser.add_argument(
         "--pg-port",
         type=int,
-        default=5432,
-        help="Puerto de PostgreSQL (por defecto: 5432)",
+        default=5433,
+        help="Puerto host de PostgreSQL en Docker (por defecto: 5433)",
     )
     parser.add_argument(
         "--mongo-port",

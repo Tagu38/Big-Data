@@ -18,7 +18,8 @@ services:
       - "-c"
       - "lc_messages=C"
     ports:
-      - "5432:5432"
+      # Puerto host 5433 -> 5432 del contenedor para evitar conflicto con PostgreSQL nativo de Windows
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./init-db/postgres/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro

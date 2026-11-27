@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StreamLab · Persistencia Políglota en Vivo (PostgreSQL 16 + MongoDB 7.0)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Barra Superior Principal -->
+  <header class="topbar">
+    <div class="brand-area">
+      <div class="logo-mark">▶</div>
+      <div>
+        <div class="brand-title">Stream<span>Lab</span> <small class="badge-live">LIVE DEMO</small></div>
+        <div class="brand-sub">Arquitectura Políglota · Bases de Datos Avanzada (Prof. Carlos Sánchez)</div>
+      </div>
+    </div>
+
+    <div class="engine-pills">
+      <div class="engine-pill pg-pill" id="pill-pg" title="Motor Relacional Transaccional ACID">
+        <span class="dot"></span>
+        <div>
+          <strong>PostgreSQL 16 (ACID / CP)</strong>
+          <small id="pill-pg-meta">Conectando :5433...</small>
+        </div>
+      </div>
+      <div class="engine-pill mongo-pill" id="pill-mongo" title="Motor NoSQL Documental de Alta Escritura">
+        <span class="dot"></span>
+        <div>
+          <strong>MongoDB 7.0 (NoSQL / Sin JOINs)</strong>
+          <small id="pill-mongo-meta">Conectando :27017...</small>
+        </div>
+      </div>
+    </div>
+
+    <div class="profile-switcher">
+      <label for="select-usuario">Suscriptor activo:</label>
+      <div class="profile-controls">
+        <select id="select-usuario"></select>
+        <input type="number" id="input-uid-directo" min="1" max="1000" placeholder="ID (1-1000)" title="Saltar a cualquier usuario_id entre 1 y 1000" />
+        <button class="btn btn-sm btn-ghost" id="btn-ir-uid">Ir</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Navegación por Módulos de Demostración -->
+  <nav class="nav-tabs">
+    <button class="tab-btn active" data-tab="tab-streaming">
+      <span class="tab-tag mongo-tag">NoSQL</span> 1. Reproductor &amp; "Continuar Viendo"
+    </button>
+    <button class="tab-btn" data-tab="tab-pagos">
+      <span class="tab-tag pg-tag">SQL ACID</span> 2. Planes, Pagos &amp; Prueba ROLLBACK
+    </button>
+    <button class="tab-btn" data-tab="tab-analitica">
+      <span class="tab-tag pg-tag">4 JOINs</span> 3. Reporte Financiero &amp; Índices
+    </button>
+    <button class="tab-btn" data-tab="tab-benchmark">
+      <span class="tab-tag dual-tag">CAP &amp; Test</span> 4. Benchmark en Vivo &amp; Comparativa
+    </button>
+  </nav>
+
+  <!-- Contenedor Principal -->
+  <main class="main-container">
+
+    <!-- =====================================================================
+         PESTAÑA 1: STREAMING EN VIVO & HISTORIAL NOSQL (MONGODB)
+    ====================================================================== -->
+    <section class="tab-panel active" id="tab-streaming">
+      <div class="grid-player-inspector">
+        <!-- Reproductor Interactivo -->
+        <div class="card player-card">
+          <div class="player-screen" id="player-screen">
+            <div class="player-overlay-top">
+              <span class="chip chip-mongo" id="player-cid">CNT-0001</span>
+              <span class="chip" id="player-tipo">PELICULA</span>
+              <span class="chip" id="player-genero">Ciencia Ficción</span>
+              <span class="chip chip-pg" id="player-plan-badge">Plan Activo (SQL)</span>
+            </div>
+
+            <div class="player-center-info">
+              <h2 id="player-titulo">El Algoritmo Infinito</h2>
+              <p id="player-subtitulo">
+                Cada avance del reproductor envía un <code>heartbeat</code> directo a <strong>MongoDB</strong> indexado por
+                <code>{ usuario_id, contenido_id }</code> sin ejecutar <code>JOINs</code>.
+              </p>
+              <div class="player-big-clock">
+                <span id="player-tiempo-actual">00:00</span>
+                <span class="clock-sep">/</span>
+                <span id="player-tiempo-total">02:00:00</span>
+                <span class="pct-pill" id="player-porcentaje">0%</span>
+              </div>
+            </div>
+
+            <div class="player-timeline-wrap">
+              <input type="range" id="slider-progreso" min="0" max="7200" value="1200" />
+              <div class="timeline-labels">
+                <span>Arrastra la barra para disparar un UPSERT de marca de tiempo en tiempo real</span>
+                <span id="player-estado-stream">⏸ En pausa</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="player-controls-bar">
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btn-play-pause">▶ Reproducir (Auto-Heartbeat)</button>
+              <button class="btn btn-secondary" id="btn-avanzar-30">+30s Guardar Marca</button>
+              <button class="btn btn-accent" id="btn-rafaga-heartbeats">⚡ Ráfaga 300 Heartbeats</button>
+            </div>
+            <div class="stream-selectors">
+              <label>Dispositivo:
+                <select id="select-dispositivo">
+                  <option value="SmartTV-Samsung">SmartTV-Samsung</option>
+                  <option value="PlayStation-5">PlayStation-5</option>
+                  <option value="iPhone-15">iPhone-15</option>
+                  <option value="Web-Chrome">Web-Chrome</option>
+                  <option value="SmartTV-LG">SmartTV-LG</option>
+                  <option value="Android-Xiaomi">Android-Xiaomi</option>
+                </select>
+              </label>
+              <label>Calidad:
+                <select id="select-calidad">
+                  <option value="4K Ultra HD">4K Ultra HD</option>
+                  <option value="1080p Full HD">1080p Full HD</option>
+                  <option value="720p HD">720p HD</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inspector Rayos-X NoSQL vs SQL en Tiempo Real -->
+        <div class="card inspector-card">
+          <div class="card-header">
+            <h3>Inspector de Escritura en Tiempo Real</h3>
+            <span class="badge-subtle">Partition + Clustering Key</span>
+          </div>
+
+          <div class="latency-duel">
+            <div class="duel-box mongo-box">
+              <span class="duel-title">MongoDB 7.0 (Sin JOINs)</span>
+              <strong class="duel-ms" id="hb-mongo-ms">-- ms</strong>
+              <small><code>updateOne</code> directo en documento</small>
+            </div>
+            <div class="duel-box pg-box">
+              <span class="duel-title">PostgreSQL 16 (2 FKs + WAL)</span>
+              <strong class="duel-ms" id="hb-pg-ms">-- ms</strong>
+              <small><code>ON CONFLICT</code> + chequeo FKs</small>
+            </div>
+          </div>
+
+          <div id="rafaga-banner" class="rafaga-result hidden"></div>
+
+          <div class="code-label">Documento BSON desnormalizado persistido en <code>streamlab_nosql.historial_reproducciones</code>:</div>
+          <pre class="code-block" id="json-documento-vivo">{
+  "info": "Mueve el reproductor o presiona Reproducir para inspeccionar el documento en vivo..."
+}</pre>
+        </div>
+      </div>
+
+      <!-- Bandeja "Continuar Viendo" desde MongoDB -->
+      <div class="card section-card">
+        <div class="card-header">
+          <div>
+            <h3>Bandeja "Continuar Viendo" del Suscriptor <span id="cv-nombre-usuario"></span></h3>
+            <p class="section-desc">
+              Recuperada desde <strong>MongoDB</strong> mediante índice compuesto <code>{ usuario_id: 1, ultima_actualizacion: -1 }</code> sin tocar el catálogo ni hacer <code>JOINs</code>.
+            </p>
+          </div>
+          <div class="query-compare-badges">
+            <span class="chip chip-mongo" id="badge-cv-mongo">MongoDB (0 JOINs): -- ms</span>
+            <span class="chip chip-pg" id="badge-cv-pg">SQL Equivalente (2 JOINs): -- ms</span>
+          </div>
+        </div>
+        <div class="cv-grid" id="grid-continuar-viendo"></div>
+      </div>
+
+      <!-- Catálogo Completo para Elegir Nuevo Contenido -->
+      <div class="card section-card">
+        <div class="card-header">
+          <div>
+            <h3>Explorar Catálogo de StreamLab (120 Títulos Disponibles)</h3>
+            <p class="section-desc">Haz clic en cualquier contenido para cargarlo en el reproductor y registrar marcas de tiempo en MongoDB.</p>
+          </div>
+          <div class="catalog-filters">
+            <select id="filtro-tipo">
+              <option value="">Todos los tipos</option>
+              <option value="PELICULA">Películas</option>
+              <option value="SERIE">Series</option>
+              <option value="DOCUMENTAL">Documentales</option>
+            </select>
+            <input type="search" id="filtro-busqueda" placeholder="Buscar título o género..." />
+          </div>
+        </div>
+        <div class="catalog-grid" id="grid-catalogo"></div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         PESTAÑA 2: SUSCRIPCIONES, PASARELA DE PAGOS & ROLLBACK ACID (POSTGRESQL)
+    ====================================================================== -->
+    <section class="tab-panel" id="tab-pagos">
+      <div class="grid-two-cols">
+        <!-- Estado Relacional del Suscriptor y Cambio de Plan -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Suscripción Activa &amp; Cambio de Plan (ACID)</h3>
+              <p class="section-desc">Datos normalizados en <strong>3ra Forma Normal (3FN)</strong> obtenidos con <code>INNER JOIN</code> entre <code>usuarios</code>, <code>suscripciones</code> y <code>planes</code>.</p>
+            </div>
+            <span class="chip chip-pg">PostgreSQL 16 · CP</span>
+          </div>
+
+          <div class="subscriber-summary" id="box-perfil-relacional"></div>
+
+          <h4 class="sub-heading">Cambiar Plan y Procesar Cobro Atómico (<code>BEGIN ... COMMIT</code>)</h4>
+          <div class="plans-selector-grid" id="grid-planes"></div>
+
+          <div class="payment-action-bar">
+            <label>Método en Pasarela:
+              <select id="select-metodo-pago">
+                <option value="TARJETA_CREDITO">Tarjeta de Crédito</option>
+                <option value="TARJETA_DEBITO">Tarjeta de Débito</option>
+                <option value="PAYPAL">PayPal</option>
+                <option value="TRANSFERENCIA">Transferencia Bancaria</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" id="btn-ejecutar-pago">💳 Ejecutar Cambio de Plan + Pago ACID</button>
+          </div>
+
+          <div id="resultado-pago-ok" class="tx-box hidden"></div>
+        </div>
+
+        <!-- Laboratorio de Fallo Bancario y Prueba de ROLLBACK ACID -->
+        <div class="card acid-lab-card">
+          <div class="card-header">
+            <div>
+              <h3>Laboratorio en Vivo: Prueba de Fallo y <code>ROLLBACK</code> ACID</h3>
+              <p class="section-desc">
+                Demuestra por qué <strong>PostgreSQL es irremplazable en facturación</strong>: modificamos el plan del usuario y provocamos un fallo al registrar el cobro para comprobar que la transacción completa se revierte sin dejar datos corruptos.
+              </p>
+            </div>
+            <span class="chip chip-danger">Atomicidad + Consistencia</span>
+          </div>
+
+          <div class="acid-controls">
+            <label for="select-tipo-fallo">Escenario de fallo a inyectar en mitad de la transacción:</label>
+            <select id="select-tipo-fallo">
+              <option value="MONTO_NEGATIVO_CHECK">1. Violación CHECK: Cobro con monto negativo (-$50.00 USD)</option>
+              <option value="FK_USUARIO_INEXISTENTE">2. Violación FOREIGN KEY: Pago asociado a usuario_id=999999 inexistente</option>
+              <option value="METODO_INVALIDO_CHECK">3. Violación CHECK: Método de pago 'CRIPTO_NO_AUTORIZADA'</option>
+            </select>
+            <button class="btn btn-danger" id="btn-simular-rollback">
+              🧪 Disparar Transacción Fallida y Verificar ROLLBACK en Vivo
+            </button>
+          </div>
+
+          <div id="panel-resultado-rollback" class="rollback-showcase hidden">
+            <div class="rollback-states-grid">
+              <div class="state-step">
+                <span class="step-label">1. Antes del BEGIN</span>
+                <strong id="rb-antes-plan">--</strong>
+                <small id="rb-antes-pagos">--</small>
+              </div>
+              <div class="state-step dirty-step">
+                <span class="step-label">2. En Vuelo (Sin COMMIT)</span>
+                <strong id="rb-vuelo-plan">--</strong>
+                <small>Cambio temporal antes del fallo</small>
+              </div>
+              <div class="state-step safe-step">
+                <span class="step-label">3. Después del ROLLBACK</span>
+                <strong id="rb-despues-plan">--</strong>
+                <small id="rb-despues-pagos">--</small>
+              </div>
+            </div>
+            <div class="rb-verdict" id="rb-veredicto"></div>
+            <div class="code-label">Traza real ejecutada en PostgreSQL:</div>
+            <pre class="code-block" id="rb-traza-sql"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Historial de Pagos del Suscriptor -->
+      <div class="card section-card">
+        <div class="card-header">
+          <h3>Historial Transaccional de Pagos del Suscriptor (Tabla <code>pagos</code>)</h3>
+          <span class="badge-subtle">Integridad Referencial Garantizada</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="tabla-pagos-usuario">
+            <thead>
+              <tr>
+                <th>ID Pago</th>
+                <th>Código Autorización</th>
+                <th>Método de Pago</th>
+                <th>Monto</th>
+                <th>Estado</th>
+                <th>Fecha de Transacción</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         PESTAÑA 3: ANALÍTICA FINANCIERA (4 JOINS) & INSPECTOR DE ÍNDICES
+    ====================================================================== -->
+    <section class="tab-panel" id="tab-analitica">
+      <div class="kpi-row" id="kpi-analitica"></div>
+
+      <div class="grid-two-cols">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Recaudación por Plan de Suscripción (3 JOINs)</h3>
+              <p class="section-desc">Cruce en tiempo real entre <code>pagos ⋈ suscripciones ⋈ planes</code>.</p>
+            </div>
+            <button class="btn btn-sm btn-secondary" id="btn-refrescar-analitica">↻ Actualizar</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="tabla-ingresos-plan">
+              <thead>
+                <tr>
+                  <th>Plan StreamLab</th>
+                  <th>Suscriptores</th>
+                  <th>Pagos Aprobados</th>
+                  <th>Ingresos Totales (USD)</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="code-label" style="margin-top:1rem;">Plan de Ejecución del Optimizador Relacional (<code>EXPLAIN</code> de los 4 JOINs):</div>
+          <pre class="code-block" id="explain-sql-box">Cargando plan de ejecución...</pre>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Reporte Multi-Tabla por Plan y País (4 INNER JOINs)</h3>
+              <p class="section-desc">Cruce completo: <code>pagos ⋈ suscripciones ⋈ planes ⋈ usuarios</code>.</p>
+            </div>
+            <span class="chip chip-pg" id="badge-latencia-4joins">-- ms</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="tabla-ingresos-pais">
+              <thead>
+                <tr>
+                  <th>Plan</th>
+                  <th>País</th>
+                  <th>Usuarios Activos</th>
+                  <th>Transacciones</th>
+                  <th>Ingresos (USD)</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Inspector de Índices en Vivo (MongoDB vs PostgreSQL) -->
+      <div class="grid-two-cols section-card">
+        <div class="card">
+          <div class="card-header">
+            <h3>Índices Compuestos Activos en MongoDB (<code>partition_key + clustering_key</code>)</h3>
+            <span class="chip chip-mongo">Sin JOINs</span>
+          </div>
+          <div id="lista-indices-mongo" class="index-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h3>Índices Relacionales B-Tree y Claves en PostgreSQL</h3>
+            <span class="chip chip-pg">3FN + FKs</span>
+          </div>
+          <div id="lista-indices-pg" class="index-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         PESTAÑA 4: BENCHMARK EN VIVO & CUADRO COMPARATIVO (CAP / ESCALABILIDAD)
+    ====================================================================== -->
+    <section class="tab-panel" id="tab-benchmark">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>Ejecutor de Benchmark Empírico en Vivo (PostgreSQL 16 vs MongoDB 7.0)</h3>
+            <p class="section-desc">
+              Mide en tu propia máquina la ingesta masiva de reproducciones, pulsos 1 a 1 en tiempo real, lecturas de <em>"Continuar viendo"</em> y consultas con 4 <code>JOINs</code> + verificación <code>ACID</code>. Al terminar, actualiza automáticamente <code>COMPARATIVA_STREAMLAB.md</code>.
+            </p>
+          </div>
+          <div class="benchmark-actions">
+            <select id="select-volumen-bench">
+              <option value="5000">Demo Rápida en Vivo (5,000 reproducciones · ~4 seg)</option>
+              <option value="20000" selected>Volumen Completo Oficial (20,000 reproducciones · ~10 seg)</option>
+            </select>
+            <button class="btn btn-primary" id="btn-correr-benchmark">🚀 Ejecutar Benchmark Ahora</button>
+          </div>
+        </div>
+
+        <div id="bench-status-msg" class="bench-banner">
+          Presiona <strong>"Ejecutar Benchmark Ahora"</strong> para correr las 4 pruebas empíricas en vivo frente al profesor, o revisa la matriz arquitectónica debajo.
+        </div>
+
+        <div id="bench-results-grid" class="bench-bars-container hidden"></div>
+      </div>
+
+      <!-- Matriz Comparativa Teórica y Arquitectónica -->
+      <div class="card section-card">
+        <div class="card-header">
+          <div>
+            <h3>Cuadro Comparativo Arquitectónico: Modelo Relacional vs NoSQL en StreamLab</h3>
+            <p class="section-desc">Resumen de criterios evaluados: Teorema CAP, Modelo Transaccional, Escalabilidad, Esquema e Indexación.</p>
+          </div>
+          <span class="badge-subtle">Persistencia Políglota</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table comp-table">
+            <thead>
+              <tr>
+                <th>Criterio</th>
+                <th>PostgreSQL 16 (Relacional / SQL)</th>
+                <th>MongoDB 7.0 / Cassandra (NoSQL Telemetría)</th>
+                <th>Justificación en StreamLab</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Teorema CAP</strong></td>
+                <td><span class="chip chip-pg">CP</span> Consistencia Fuerte + Tolerancia a Particiones</td>
+                <td><span class="chip chip-mongo">AP / Tunable</span> Alta Disponibilidad y baja latencia de ingesta</td>
+                <td>Pagos exige <strong>CP</strong> (prohibido cobrar doble); el reproductor de video prioriza <strong>AP</strong> (nunca congelar el stream).</td>
+              </tr>
+              <tr>
+                <td><strong>Transacciones</strong></td>
+                <td><strong>ACID estricto</strong> multi-tabla (<code>BEGIN / COMMIT / ROLLBACK</code>)</td>
+                <td><strong>BASE</strong> / Atomicidad a nivel de documento individual</td>
+                <td>Si falla el cobro bancario, PostgreSQL hace <code>ROLLBACK</code> automático del cambio de suscripción.</td>
+              </tr>
+              <tr>
+                <td><strong>Modelo y JOINs</strong></td>
+                <td>Normalizado en <strong>3FN</strong> con <code>INNER JOINs</code> y <code>FOREIGN KEYs</code></td>
+                <td><strong>Desnormalizado sin JOINs</strong> (metadatos embebidos en el evento)</td>
+                <td>Evita ejecutar millones de <code>JOINs</code> por minuto cuando miles de usuarios actualizan su segundo actual de video.</td>
+              </tr>
+              <tr>
+                <td><strong>Claves de Acceso</strong></td>
+                <td><code>SERIAL PRIMARY KEY</code> + índices secundarios <code>B-Tree</code></td>
+                <td>Clave compuesta <code>(usuario_id, contenido_id)</code> (Partition + Clustering Key)</td>
+                <td>Agrupa todas las reproducciones de un suscriptor en la misma partición lógica para lecturas en &lt; 1 ms.</td>
+              </tr>
+              <tr>
+                <td><strong>Escalabilidad</strong></td>
+                <td>Predominantemente <strong>Vertical (Scale-Up)</strong> + Réplicas de lectura</td>
+                <td><strong>Horizontal nativa (Scale-Out / Sharding)</strong> por <code>usuario_id</code></td>
+                <td>El historial de telemetría crece órdenes de magnitud más rápido que la tabla de planes y suscripciones.</td>
+              </tr>
+              <tr>
+                <td><strong>Flexibilidad de Esquema</strong></td>
+                <td><strong>Schema-on-Write rígido</strong> (migraciones <code>ALTER TABLE</code>)</td>
+                <td><strong>Flexible con JSON Schema parcial</strong> (evolución sin bloqueos)</td>
+                <td>Permite añadir campos nuevos de telemetría (bitrate, codec, FPS) desde SmartTVs sin afectar facturación.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Consola Inferior en Vivo (Rayos-X de Consultas Políglotas) -->
+  <footer class="xray-console">
+    <div class="xray-header">
+      <span><strong>📡 Monitor Políglota en Vivo (X-Ray Log):</strong> cada acción muestra qué motor de base de datos respondió y en cuántos milisegundos</span>
+      <button class="btn btn-sm btn-ghost" id="btn-limpiar-log">Limpiar log</button>
+    </div>
+    <div class="xray-feed" id="xray-feed"></div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

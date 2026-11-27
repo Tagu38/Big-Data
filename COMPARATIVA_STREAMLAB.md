@@ -6,7 +6,7 @@
   - Benjamín Aliaga
   - Felipe Irribarra
   - Leoniel Gutiérrez
-- **Fecha de ejecución de pruebas:** 2026-11-05 23:49:25
+- **Fecha de ejecución de pruebas:** 2026-11-27 19:57:28
 
 ---
 
@@ -28,7 +28,7 @@ La plataforma de streaming **StreamLab** divide su persistencia en dos motores e
 ## 2. Resultados Empíricos del Benchmark Local (Python + Docker)
 
 Parámetros del experimento ejecutado con `benchmark_streamlab.py`:
-- **Usuarios y Suscripciones activas en PostgreSQL:** `1,000` usuarios (`4,120` registros relacionales insertados en `0.636 s`).
+- **Usuarios y Suscripciones activas en PostgreSQL:** `1,000` usuarios (`4,120` registros relacionales insertados en `0.475 s`).
 - **Eventos de reproducción (`heartbeats` de marca de tiempo):** `20,000` actualizaciones.
 - **Consultas de bandeja *"Continuar viendo"*:** `500` lecturas por `usuario_id`.
 
@@ -36,10 +36,10 @@ Parámetros del experimento ejecutado con `benchmark_streamlab.py`:
 
 | Escenario de Prueba | PostgreSQL 16 (Con `JOINs` / FK) | MongoDB 7.0 (Sin `JOINs` / Documento) | Comparativa / Ganador |
 | :--- | :---: | :---: | :--- |
-| **1. Escritura Masiva de Reproducciones** (`20,000` `UPSERTs` en lotes) | `4.884 s` (`4,095 ops/s` · `0.244 ms/op`) | `2.232 s` (`8,962 ops/s` · `0.112 ms/op`) | **MongoDB (2.19x)** en ingesta sin bloqueo de FKs |
-| **2. Pulsos de Reproducción en Tiempo Real** (`1,000` actualizaciones 1 a 1) | `1.546 s` (`647 ops/s` · `1.546 ms/op`) | `0.521 s` (`1,918 ops/s` · `0.521 ms/op`) | **MongoDB (2.97x)** menor latencia por evento |
-| **3. Lectura *"Continuar Viendo"*** (`500` consultas Top 10 por usuario) | `0.304 s` (`1,645 ops/s` · `0.607 ms/op`) | `0.295 s` (`1,695 ops/s` · `0.590 ms/op`) | **MongoDB (1.03x)** lectura directa sin `JOINs` |
-| **4. Reporte Financiero Multi-Tabla (`4 JOINs`) + Validación ACID** | `3.708 s` (`54 queries/s` · `18.541 ms/query`) | *No aplica (requeriría `$lookup` costoso y sin FKs nativas)* | **PostgreSQL** (Integridad 100% + `ROLLBACK` verificado: `True`) |
+| **1. Escritura Masiva de Reproducciones** (`20,000` `UPSERTs` en lotes) | `5.100 s` (`3,921 ops/s` · `0.255 ms/op`) | `2.617 s` (`7,643 ops/s` · `0.131 ms/op`) | **MongoDB (1.95x)** en ingesta sin bloqueo de FKs |
+| **2. Pulsos de Reproducción en Tiempo Real** (`1,000` actualizaciones 1 a 1) | `1.603 s` (`624 ops/s` · `1.602 ms/op`) | `0.549 s` (`1,821 ops/s` · `0.549 ms/op`) | **MongoDB (2.92x)** menor latencia por evento |
+| **3. Lectura *"Continuar Viendo"*** (`500` consultas Top 10 por usuario) | `0.397 s` (`1,259 ops/s` · `0.793 ms/op`) | `0.302 s` (`1,655 ops/s` · `0.604 ms/op`) | **MongoDB (1.31x)** lectura directa sin `JOINs` |
+| **4. Reporte Financiero Multi-Tabla (`4 JOINs`) + Validación ACID** | `0.807 s` (`248 queries/s` · `4.035 ms/query`) | *No aplica (requeriría `$lookup` costoso y sin FKs nativas)* | **PostgreSQL** (Integridad 100% + `ROLLBACK` verificado: `True`) |
 
 ---
 
