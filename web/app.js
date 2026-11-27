@@ -16,6 +16,8 @@ const state = {
     segundo_actual: 1200,
   },
   reproduciendoTimer: null,
+  heartbeatEnCurso: false,
+  ticksAutoHeartbeat: 0,
 };
 
 // Utilidad de formato MM:SS o HH:MM:SS
@@ -44,15 +46,23 @@ function addXRayLog(motor, latenciaMs, detalle) {
 }
 
 async function apiFetch(url, options = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `Error HTTP ${res.status}`);
+  const timeoutMs = options.timeoutMs || 25000;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      signal: ctrl.signal,
+      ...options,
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `Error HTTP ${res.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
 }
 
 // --------------------------------------------------------------------------
@@ -335,30 +345,46 @@ function cargarContenidoEnReproductor(item, dispararHeartbeat = false) {
   }
 }
 
-async function enviarHeartbeatReproduccion() {
-  const payload = {
-    usuario_id: state.usuarioActualId,
-    contenido_id: state.contenidoActual.contenido_id,
-    segundo_actual: state.contenidoActual.segundo_actual,
-    dispositivo: document.getElementById("select-dispositivo").value,
-    calidad_stream: document.getElementById("select-calidad").value,
-  };
+async function enviarHeartbeatReproduccion(refrescarBandeja = true) {
+  if (state.heartbeatEnCurso) return;
+  state.heartbeatEnCurso = true;
+  try {
+    const payload = {
+      usuario_id: state.usuarioActualId,
+      contenido_id: state.contenidoActual.contenido_id,
+      segundo_actual: state.contenidoActual.segundo_actual,
+      dispositivo: document.getElementById("select-dispositivo").value,
+      calidad_stream: document.getElementById("select-calidad").value,
+    };
 
-  const res = await apiFetch("/api/reproduccion/heartbeat", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+    const res = await apiFetch("/api/reproduccion/heartbeat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
 
-  document.getElementById("hb-mongo-ms").textContent = `${res.latencia_mongo_ms} ms`;
-  document.getElementById("hb-pg-ms").textContent = `${res.latencia_pg_control_ms} ms`;
-  document.getElementById("json-documento-vivo").textContent = JSON.stringify(
-    res.documento_bson,
-    null,
-    2
-  );
+    document.getElementById("hb-mongo-ms").textContent = `${res.latencia_mongo_ms} ms`;
+    document.getElementById("hb-pg-ms").textContent = `${res.latencia_pg_control_ms} ms`;
+    document.getElementById("json-documento-vivo").textContent = JSON.stringify(
+      res.documento_bson,
+      null,
+      2
+    );
 
-  addXRayLog("MONGODB", res.latencia_mongo_ms, res.operacion_mongo);
-  await cargarResumenUsuario(state.usuarioActualId, false);
+    addXRayLog("MONGODB", res.latencia_mongo_ms, res.operacion_mongo);
+    if (refrescarBandeja) {
+      await cargarResumenUsuario(state.usuarioActualId, false);
+    }
+  } finally {
+    state.heartbeatEnCurso = false;
+  }
+}
+
+function detenerAutoHeartbeat() {
+  if (!state.reproduciendoTimer) return;
+  clearInterval(state.reproduciendoTimer);
+  state.reproduciendoTimer = null;
+  document.getElementById("btn-play-pause").textContent = "▶ Reproducir (Auto-Heartbeat)";
+  document.getElementById("player-estado-stream").textContent = "⏸ En pausa";
 }
 
 function alternarPlayPause() {
@@ -366,26 +392,27 @@ function alternarPlayPause() {
   const lblEstado = document.getElementById("player-estado-stream");
 
   if (state.reproduciendoTimer) {
-    clearInterval(state.reproduciendoTimer);
-    state.reproduciendoTimer = null;
-    btn.textContent = "▶ Reproducir (Auto-Heartbeat)";
-    lblEstado.textContent = "⏸ En pausa";
+    detenerAutoHeartbeat();
+    cargarResumenUsuario(state.usuarioActualId, false).catch(() => {});
     return;
   }
 
+  state.ticksAutoHeartbeat = 0;
   btn.textContent = "⏸ Pausar Stream en Vivo";
-  lblEstado.textContent = "🟢 Transmitiendo heartbeats a MongoDB cada 1.3s...";
+  lblEstado.textContent = "🟢 Transmitiendo heartbeats a MongoDB cada 1.8s...";
   state.reproduciendoTimer = setInterval(async () => {
+    if (state.heartbeatEnCurso) return;
+    state.ticksAutoHeartbeat += 1;
     const nuevoSeg = state.contenidoActual.segundo_actual + 15;
     state.contenidoActual.segundo_actual =
       nuevoSeg >= state.contenidoActual.duracion_total_seg ? 60 : nuevoSeg;
     actualizarVistaReproductor();
     try {
-      await enviarHeartbeatReproduccion();
+      await enviarHeartbeatReproduccion(state.ticksAutoHeartbeat % 4 === 0);
     } catch (e) {
       console.error(e);
     }
-  }, 1300);
+  }, 1800);
 }
 
 // --------------------------------------------------------------------------
@@ -476,9 +503,12 @@ async function cargarAnaliticaFinanciera() {
 // 6. Eventos de Interfaz (Pagos ACID, Rollback, Ráfagas y Benchmark)
 // --------------------------------------------------------------------------
 function inicializarEventosUI() {
-  // Navegación por pestañas
+  // Navegación por pestañas (pausa automáticamente el stream al salir de la pestaña 1)
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (btn.dataset.tab !== "tab-streaming") {
+        detenerAutoHeartbeat();
+      }
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
@@ -646,6 +676,7 @@ function inicializarEventosUI() {
       const data = await apiFetch("/api/benchmark/ejecutar", {
         method: "POST",
         body: JSON.stringify({ reproducciones: volumen, lecturas: 500 }),
+        timeoutMs: 90000,
       });
 
       const r = data.resultados;

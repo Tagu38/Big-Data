@@ -17,6 +17,10 @@ services:
       - "client_encoding=UTF8"
       - "-c"
       - "lc_messages=C"
+      - "-c"
+      - "shared_buffers=64MB"
+      - "-c"
+      - "max_connections=80"
     ports:
       # Puerto host 5433 -> 5432 del contenedor para evitar conflicto con PostgreSQL nativo de Windows
       - "5433:5432"
@@ -39,6 +43,7 @@ services:
       MONGO_INITDB_ROOT_USERNAME: streamlab_admin
       MONGO_INITDB_ROOT_PASSWORD: streamlab_pass
       MONGO_INITDB_DATABASE: streamlab_nosql
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
     ports:
       - "27017:27017"
     volumes:

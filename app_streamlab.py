@@ -45,6 +45,7 @@ from pathlib import Path
 import psycopg2
 import psycopg2.extensions
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 from pymongo import MongoClient
 
 from benchmark_streamlab import (
@@ -73,8 +74,11 @@ psycopg2.extensions.register_type(psycopg2.extensions.UNICODEARRAY)
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 
-# Estado global thread-safe para conexiones por hilo (PostgreSQL) y pool (MongoDB)
-_thread_local = threading.local()
+# Estado global con pool acotado de conexiones PostgreSQL (evita saturar max_connections)
+_req_local = threading.local()
+_pg_pool = None
+_pg_pool_lock = threading.Lock()
+_pg_sem = threading.BoundedSemaphore(8)
 _benchmark_lock = threading.Lock()
 _app_cfg = {"pg_port": 5433, "mongo_port": 27017}
 _mongo_client = None
@@ -94,33 +98,67 @@ def get_mongo_db():
     global _mongo_client
     if _mongo_client is None:
         uri = MONGO_URI_TEMPLATE.format(port=_app_cfg["mongo_port"])
-        _mongo_client = MongoClient(uri, serverSelectionTimeoutMS=4000, maxPoolSize=32)
+        _mongo_client = MongoClient(uri, serverSelectionTimeoutMS=4000, maxPoolSize=16)
     return _mongo_client[MONGO_DB_NAME]
 
 
+def _ensure_pg_pool():
+    global _pg_pool
+    if _pg_pool is None:
+        with _pg_pool_lock:
+            if _pg_pool is None:
+                cfg = dict(PG_CONFIG)
+                cfg["port"] = _app_cfg["pg_port"]
+                _pg_pool = ThreadedConnectionPool(minconn=1, maxconn=8, **cfg)
+    return _pg_pool
+
+
 def get_pg_conn():
-    """Obtiene una conexión PostgreSQL dedicada al hilo actual con reconexión automática."""
-    conn = getattr(_thread_local, "pg_conn", None)
+    """Toma prestada 1 conexión del pool acotado para la petición HTTP actual."""
+    conn = getattr(_req_local, "pg_conn", None)
     if conn is not None and conn.closed == 0:
+        return conn
+
+    pool = _ensure_pg_pool()
+    _pg_sem.acquire()
+    try:
+        conn = pool.getconn()
+        if conn.closed != 0:
+            pool.putconn(conn, close=True)
+            conn = pool.getconn()
+        conn.set_client_encoding("UTF8")
+        psycopg2.extensions.register_type(psycopg2.extensions.UNICODE, conn)
+        psycopg2.extensions.register_type(psycopg2.extensions.UNICODEARRAY, conn)
+        _req_local.pg_conn = conn
+        _req_local.has_sem = True
+        return conn
+    except Exception:
+        _pg_sem.release()
+        raise
+
+
+def release_pg_conn():
+    """Devuelve inmediatamente la conexión PostgreSQL al pool al finalizar cada petición."""
+    conn = getattr(_req_local, "pg_conn", None)
+    has_sem = getattr(_req_local, "has_sem", False)
+    _req_local.pg_conn = None
+    _req_local.has_sem = False
+
+    if conn is not None and _pg_pool is not None:
         try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-            return conn
+            if conn.closed == 0:
+                conn.rollback()
+            _pg_pool.putconn(conn, close=(conn.closed != 0))
         except Exception:
             try:
-                conn.close()
+                _pg_pool.putconn(conn, close=True)
             except Exception:
                 pass
-            conn = None
-
-    cfg = dict(PG_CONFIG)
-    cfg["port"] = _app_cfg["pg_port"]
-    conn = psycopg2.connect(**cfg)
-    conn.set_client_encoding("UTF8")
-    psycopg2.extensions.register_type(psycopg2.extensions.UNICODE, conn)
-    psycopg2.extensions.register_type(psycopg2.extensions.UNICODEARRAY, conn)
-    _thread_local.pg_conn = conn
-    return conn
+    if has_sem:
+        try:
+            _pg_sem.release()
+        except ValueError:
+            pass
 
 
 def inicializar_datos_si_vacio():
@@ -135,57 +173,63 @@ def inicializar_datos_si_vacio():
             f"MongoDB no responde en 127.0.0.1:{_app_cfg['mongo_port']}. Ejecuta: docker compose up -d"
         )
 
-    pg_conn = get_pg_conn()
-    mongo_db = get_mongo_db()
-    mongo_db.command("ping")
+    try:
+        pg_conn = get_pg_conn()
+        mongo_db = get_mongo_db()
+        mongo_db.command("ping")
 
-    asegurar_esquema_postgres(pg_conn)
-    asegurar_esquema_mongo(mongo_db)
+        asegurar_esquema_postgres(pg_conn)
+        asegurar_esquema_mongo(mongo_db)
 
-    with pg_conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM usuarios;")
-        total_usuarios = cur.fetchone()[0]
-        cur.execute("SELECT usuario_id, nombre_completo FROM usuarios WHERE usuario_id = 1;")
-        u1 = cur.fetchone()
+        with pg_conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM usuarios;")
+            total_usuarios = cur.fetchone()[0]
+            cur.execute("SELECT usuario_id, nombre_completo FROM usuarios WHERE usuario_id = 1;")
+            u1 = cur.fetchone()
 
-    total_docs_mongo = mongo_db["historial_reproducciones"].count_documents({})
+        total_docs_mongo = mongo_db["historial_reproducciones"].count_documents({})
 
-    # Si no hay datos o aún tiene los nombres genéricos antiguos, poblar dataset enriquecido
-    necesita_semilla = (
-        total_usuarios == 0
-        or total_docs_mongo == 0
-        or (u1 is not None and str(u1[1]).startswith("Usuario StreamLab"))
-    )
-
-    if necesita_semilla:
-        print("[Init] Poblando dataset inicial de demostración (1,000 usuarios + 20,000 reproducciones)...")
-        usuarios, suscripciones, pagos, catalogo, catalogo_dict = generar_datos_base(1000)
-        eventos = generar_eventos_reproduccion(20000, 1000, catalogo_dict)
-        poblar_datos_transaccionales_pg(pg_conn, usuarios, suscripciones, pagos, catalogo)
-        benchmark_escritura_masiva(pg_conn, mongo_db, eventos)
-        print("[Init] Base políglota poblada y lista para demostración en vivo.")
-    else:
-        print(
-            f"[Init] Datos detectados listos: {total_usuarios:,} usuarios en PostgreSQL y {total_docs_mongo:,} documentos activos en MongoDB."
+        necesita_semilla = (
+            total_usuarios == 0
+            or total_docs_mongo == 0
+            or (u1 is not None and str(u1[1]).startswith("Usuario StreamLab"))
         )
+
+        if necesita_semilla:
+            print("[Init] Poblando dataset inicial de demostración (1,000 usuarios + 20,000 reproducciones)...")
+            usuarios, suscripciones, pagos, catalogo, catalogo_dict = generar_datos_base(1000)
+            eventos = generar_eventos_reproduccion(20000, 1000, catalogo_dict)
+            poblar_datos_transaccionales_pg(pg_conn, usuarios, suscripciones, pagos, catalogo)
+            benchmark_escritura_masiva(pg_conn, mongo_db, eventos)
+            print("[Init] Base políglota poblada y lista para demostración en vivo.")
+        else:
+            print(
+                f"[Init] Datos detectados listos: {total_usuarios:,} usuarios en PostgreSQL y {total_docs_mongo:,} documentos activos en MongoDB."
+            )
+    finally:
+        release_pg_conn()
 
 
 class StreamLabHandler(BaseHTTPRequestHandler):
     """Controlador HTTP para la API políglota y el frontend interactivo de StreamLab."""
 
+    timeout = 15
+
     def log_message(self, fmt, *args):
-        # Registro limpio sin saturar la consola con archivos estáticos
         if self.path.startswith("/api/"):
             sys.stdout.write(f"[API] {self.command} {self.path} -> {args[1] if len(args) > 1 else ''}\n")
 
     def _send_json(self, payload: dict, status: int = HTTPStatus.OK):
         body = json.dumps(payload, ensure_ascii=False, default=json_serializer).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def _read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
@@ -214,12 +258,15 @@ class StreamLabHandler(BaseHTTPRequestHandler):
             ctype = "application/octet-stream"
 
         content = target.read_bytes()
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     # --------------------------------------------------------------------------
     # Rutas GET
@@ -252,11 +299,15 @@ class StreamLabHandler(BaseHTTPRequestHandler):
                 return self._api_analitica_ingresos()
 
             return self._send_json({"ok": False, "error": f"Ruta desconocida: {path}"}, HTTPStatus.NOT_FOUND)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            return
         except Exception as exc:
             return self._send_json(
                 {"ok": False, "error": decodificar_excepcion_pg(exc)},
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
+        finally:
+            release_pg_conn()
 
     # --------------------------------------------------------------------------
     # Rutas POST
@@ -278,11 +329,15 @@ class StreamLabHandler(BaseHTTPRequestHandler):
                 return self._api_ejecutar_benchmark(body)
 
             return self._send_json({"ok": False, "error": f"Ruta POST desconocida: {path}"}, HTTPStatus.NOT_FOUND)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            return
         except Exception as exc:
             return self._send_json(
                 {"ok": False, "error": decodificar_excepcion_pg(exc)},
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
+        finally:
+            release_pg_conn()
 
     # --------------------------------------------------------------------------
     # Implementación de Endpoints Políglotas
@@ -1065,6 +1120,8 @@ def main():
         print("\n[Info] Deteniendo servidor StreamLab...")
     finally:
         server.server_close()
+        if _pg_pool is not None:
+            _pg_pool.closeall()
         if _mongo_client is not None:
             _mongo_client.close()
 
