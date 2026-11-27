@@ -62,25 +62,25 @@ docker compose ps
 pip install -r requirements.txt
 ```
 
-### Paso 3: Poblar y medir rendimiento base (opcional, la Web también auto-inicializa)
-```powershell
-python benchmark_streamlab.py
-```
-
-### Paso 4: Iniciar la Aplicación Web Interactiva de StreamLab
-```powershell
-python app_streamlab.py
-```
-Abre en tu navegador **http://127.0.0.1:8080** para interactuar en vivo con:
-- **Reproductor de Video y Bandeja *"Continuar Viendo"*** conectada a MongoDB (`0 JOINs`) con monitor de latencia en milisegundos y ráfagas de *heartbeats*.
-- **Pasarela de Pagos y Cambio de Plan ACID** en PostgreSQL + **Simulador de Fallo y `ROLLBACK` en Vivo**.
-- **Reporte Financiero con `4 INNER JOINs`**, plan de ejecución `EXPLAIN` e inspector de índices activos.
-- **Ejecutor de Benchmark en Vivo** y matriz arquitectónica (**Teorema CAP**, **ACID vs BASE**, **Escalabilidad**).
-
-*(Alternativa por terminal)*: También puedes abrir el menú interactivo en consola con:
+### Paso 3: Iniciar la Demostración en Vivo por Consola (Recomendado · Ultraliviano)
 ```powershell
 python demo_cli.py
 ```
+*(O ejecuta directamente `.\iniciar_demo.ps1`).*
+
+Desde el menú en terminal puedes:
+- Presionar **`9` (Modo Presentación Guiada)** para recorrer las **6 etapas completas de la presentación** avanzando únicamente con `Enter` (Índices → Perfil SQL + *"Continuar viendo"* NoSQL → Ráfaga de 300 *heartbeats* → Pago ACID `COMMIT` → Fallo y `ROLLBACK` ACID → Reporte `4 JOINs` + `EXPLAIN` + Matriz CAP).
+- O elegir cualquier prueba puntual (`1` a `8`) en tiempo real frente al docente.
+
+### Paso 4 (Opcional): Benchmark por lote o Interfaz Web
+- Para ejecutar únicamente el poblado y benchmark automatizado:
+  ```powershell
+  python benchmark_streamlab.py
+  ```
+- Si en un equipo con más memoria deseas levantar la interfaz web opcional (`http://127.0.0.1:8080`):
+  ```powershell
+  python app_streamlab.py
+  ```
 
 Consulta el guion recomendado para presentar frente al docente en [GUIA_DEMO_VIVO.md](./GUIA_DEMO_VIVO.md) y los resultados detallados en [COMPARATIVA_STREAMLAB.md](./COMPARATIVA_STREAMLAB.md).
 
