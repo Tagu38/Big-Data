@@ -1,0 +1,91 @@
+% ============================================================================
+% AJUSTES Y NUEVAS SECCIONES PARA OVERLEAF - ENTREGABLE / PRESENTACIÓN 3
+% Proyecto Semestral: StreamLab (Bases de Datos Avanzada - UDP)
+% Integrantes: Benjamín Aliaga, Felipe Irribarra, Leoniel Gutiérrez
+% ============================================================================
+% INSTRUCCIÓN RÁPIDA:
+% 1. Sube a tu proyecto de Overleaf las dos capturas generadas en esta carpeta:
+%    - fig_interfaz_transaccional.png
+%    - fig_dashboard_negocio.png
+% 2. Reemplaza la fila de "Presentación 3 (final)" en la Tabla 1 (Sección 3) y
+%    la fila de "app_streamlab.py, web/" en la Tabla 6 (Sección 8.1) con los
+%    bloques indicados abajo.
+% 3. Inserta las subsecciones de "Interfaz de transaccionalidad con evidencia
+%    en base de datos" y "Dashboard ejecutivo del negocio" en la Sección 9.
+% ============================================================================
+
+
+% ----------------------------------------------------------------------------
+% AJUSTE 1: Reemplazar la última fila de la Tabla 1 (Sección 3, pág. 3)
+% ----------------------------------------------------------------------------
+% Presentación 3 (final) & Etapa final de la solución tecnológica: interfaz web
+% de transaccionalidad (\texttt{COMMIT} y \texttt{ROLLBACK}) con evidencia
+% directa verificada en base de datos, \emph{dashboard} ejecutivo de negocio en
+% vivo que recoge la transacción recién almacenada, consola de respaldo y
+% benchmark consolidado. \\
+
+
+% ----------------------------------------------------------------------------
+% AJUSTE 2: Reemplazar la fila de app_streamlab.py en la Tabla 6 (Sección 8.1)
+% ----------------------------------------------------------------------------
+% \texttt{app\_streamlab.py, web/} & Interfaz transaccional y \emph{dashboard}
+% ejecutivo de negocio políglota (puerto 8080, \emph{pool} acotado de conexiones) \\
+
+
+% ----------------------------------------------------------------------------
+% AJUSTE 3: Agregar en la Sección 9 (Demostraciones funcionales / Etapa final)
+% ----------------------------------------------------------------------------
+
+\subsection{Interfaz de transaccionalidad y evidencia persistida en base de datos}
+
+Como etapa final de la solución tecnológica de \textbf{StreamLab}, se implementó una aplicación web transaccional (\texttt{app\_streamlab.py} y \texttt{web/}) que conecta la operación del usuario final con ambos motores de persistencia utilizando un \emph{pool} acotado de conexiones (\texttt{ThreadedConnectionPool}).
+
+En el módulo de \textbf{Alta de Suscriptor y Pasarela de Pagos}, la interfaz captura los datos comerciales del nuevo cliente (nombre completo, correo electrónico único, país, plan seleccionado y medio de pago) junto con su primera reproducción de video, ejecutando dos operaciones coordinadas:
+
+\begin{enumerate}
+    \item \textbf{Transacción relacional atómica en PostgreSQL 16:} dentro de un bloque \texttt{BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED}, el servidor inserta secuencialmente el registro en \texttt{usuarios}, el contrato activo en \texttt{suscripciones} y el cobro aprobado en \texttt{pagos} con un código de autorización único (\texttt{AUTH-P3-*}), confirmando con \texttt{COMMIT}. Si cualquiera de las restricciones de integridad falla (por ejemplo, correo duplicado o monto inválido en la prueba de fallo inducido), el motor ejecuta \texttt{ROLLBACK} automático sin dejar suscripciones ni cobros huérfanos.
+    \item \textbf{Evidencia independiente post-\texttt{COMMIT} en ambos motores:} inmediatamente después de confirmar la transacción, el backend ejecuta una consulta \texttt{SELECT} independiente cruzando las cuatro tablas (\texttt{usuarios}, \texttt{suscripciones}, \texttt{planes} y \texttt{pagos}) y una lectura \texttt{findOne()} sobre \texttt{historial\_reproducciones} en MongoDB 7.0, desplegando en pantalla las claves primarias generadas (\texttt{usuario\_id}, \texttt{suscripcion\_id}, \texttt{pago\_id}), la marca temporal exacta del servidor y el comando \texttt{psql} de auditoría directa.
+\end{enumerate}
+
+\begin{lstlisting}[language=SQL, caption={Consulta independiente post-COMMIT utilizada como evidencia de persistencia en PostgreSQL.}]
+SELECT u.usuario_id, u.nombre_completo, u.email, u.pais,
+       s.suscripcion_id, s.estado_suscripcion, p.nombre AS plan_nombre,
+       pg.pago_id, pg.monto, pg.metodo_pago, pg.estado_pago,
+       pg.codigo_autorizacion, pg.fecha_pago
+FROM pagos pg
+INNER JOIN suscripciones s ON pg.suscripcion_id = s.suscripcion_id
+INNER JOIN planes p        ON s.plan_id = p.plan_id
+INNER JOIN usuarios u      ON pg.usuario_id = u.usuario_id
+WHERE pg.pago_id = :nuevo_pago_id;
+\end{lstlisting}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.96\textwidth]{fig_interfaz_transaccional.png}
+    \caption{Interfaz de transaccionalidad de StreamLab mostrando el alta de un nuevo suscriptor y el panel de evidencia post-\texttt{COMMIT} recuperado directamente desde PostgreSQL 16 y MongoDB 7.0.}
+    \label{fig:interfaz_transaccional}
+\end{figure}
+
+\subsection{Dashboard ejecutivo del negocio y captura de transacciones en tiempo real}
+
+Para monitorear el desempeño comercial y operativo de la plataforma, se construyó un \textbf{Dashboard Ejecutivo de Negocio} que consolida en tiempo real la información de ambos motores mediante el endpoint \texttt{/api/dashboard/negocio}:
+
+\begin{itemize}
+    \item \textbf{Indicadores financieros desde PostgreSQL 16:} calcula los ingresos totales aprobados (\texttt{SUM(monto)}), el ingreso mensual recurrente (\textbf{MRR}) sumando el valor contractual de las suscripciones vigentes, el total de suscriptores activos, el ingreso promedio por usuario (\textbf{ARPU}), y el desglose visual de recaudación por plan, país y método de pago.
+    \item \textbf{Indicadores de consumo desde MongoDB 7.0:} ejecuta un \emph{Aggregation Pipeline} nativo (\texttt{\$group} y \texttt{\$sort}) sobre \texttt{historial\_reproducciones} sin \texttt{JOIN} para obtener el ranking de contenidos con mayor audiencia, el porcentaje medio de avance y la distribución por tipo de dispositivo (\emph{SmartTV}, consolas, móviles y web).
+    \item \textbf{Recolección inmediata de la transacción almacenada:} la tabla principal del \emph{dashboard} consulta en vivo los últimos movimientos de la tabla \texttt{pagos} ordenados por \texttt{pago\_id DESC}. De este modo, cada vez que se registra una nueva suscripción o un cambio de plan en la interfaz transaccional, el \emph{dashboard} recoge automáticamente dicho registro desde la base de datos, actualiza al instante el MRR y la recaudación acumulada, y destaca la nueva transacción en el primer lugar de la bitácora comercial.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.96\textwidth]{fig_dashboard_negocio.png}
+    \caption{Dashboard ejecutivo de negocio de StreamLab recogiendo en vivo desde PostgreSQL 16 la transacción recién almacenada (\texttt{AUTH-P3-3A81DA65}, marcada como \emph{NUEVA EN BD}) y actualizando los KPIs de ingresos aprobados, MRR, suscriptores activos y ARPU.}
+    \label{fig:dashboard_negocio}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.96\textwidth]{fig_dashboard_graficos.png}
+    \caption{Desglose visual del Dashboard ejecutivo de StreamLab combinando ingresos por plan, país y método de pago (PostgreSQL 16) con el ranking de contenidos más reproducidos mediante \emph{Aggregation Pipeline} (MongoDB 7.0).}
+    \label{fig:dashboard_graficos}
+\end{figure}

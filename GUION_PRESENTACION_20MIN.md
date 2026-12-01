@@ -133,40 +133,31 @@
 
 ---
 
-## BLOQUE 4: Demostración en Vivo Parte 2 — Transacciones ACID, `ROLLBACK` y Analítica `4 JOINs` (`11:30 – 16:00`)
+## BLOQUE 4: Etapa Final Tecnológica — Interfaz Transaccional, Evidencia en BD y Dashboard de Negocio (`11:30 – 16:00`)
 **Expositor: Leoniel Gutiérrez**
 
-### [11:30 – 13:00] Opción `4`: Cambio de Plan y Cobro Transaccional Exitoso (`COMMIT`)
-> *[ACCIÓN EN CONSOLA: Volver al menú, elegir `4` + `Enter`, y presionar `Enter` para ejecutar un cambio de plan y pago aprobado]*
+### [11:30 – 13:15] Pestaña 1: Interfaz de Transaccionalidad y Evidencia Post-`COMMIT` + Prueba `ROLLBACK`
+> *[ACCIÓN EN PANTALLA: En `http://127.0.0.1:8080` (Pestaña 1: Interfaz de Transaccionalidad), hacer clic en **"💳 Registrar Suscripción + Procesar Pago ACID + Guardar en BD"** y señalar a la derecha el panel de Evidencia Directa en Base de Datos; luego presionar **"🧪 Provocar Fallo en Mitad de Transacción y Verificar ROLLBACK"**]*
 
 > **Leoniel:**
-> "Gracias Felipe. Hasta ahora vimos dónde gana NoSQL, pero ¿qué pasaría si guardáramos las suscripciones y los cobros financieros en un modelo BASE sin transacciones multi-entidad ni restricciones fuertes? Correríamos el riesgo de actualizar el plan de un cliente y que un microsegundo después falle el cobro, regalando suscripciones o dejando saldos inconsistentes.
+> "Gracias Felipe. Como cierre tecnológico del proyecto para esta tercera entrega, construimos una **Interfaz Web de Transaccionalidad** conectada mediante un *pool* acotado de conexiones a ambos motores, junto con un **Dashboard Ejecutivo de Negocio en vivo**.
 >
-> Con la **Opción 4** ejecutamos primero el caso feliz en **PostgreSQL 16**: abrimos un bloque `BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED`, ejecutamos el `UPDATE` en la tabla `suscripciones` cambiando al usuario de plan y extendiendo su fecha de renovación 30 días, insertamos el comprobante en la tabla `pagos` generando un código de autorización único, y cerramos con `COMMIT`. En pocos milisegundos, ambos cambios quedan persistidos de manera atómica y durable."
-
-### [13:00 – 14:45] Opción `5` (Momento Clave): Fallo en Pasarela y Prueba de `ROLLBACK` ACID
-> *[ACCIÓN EN CONSOLA: Volver al menú, elegir `5` + `Enter`, elegir el escenario `1` (o probar también el `2` de Foreign Key si sobra medio minuto)]*
-
-> **Leoniel:**
-> "Ahora vamos a hacer la prueba más importante de consistencia con la **Opción 5**: **¿qué ocurre cuando una operación falla exactamente a la mitad de la transacción?**
+> En la **Pestaña 1**, registramos el alta comercial completa de un nuevo cliente: elegimos país, plan contratado, método de pago y su primera película a reproducir. Al presionar **Registrar Suscripción y Pago ACID**, nuestro servidor abre un bloque `BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED` en PostgreSQL 16, inserta secuencialmente en `usuarios`, `suscripciones` y `pagos` generando un código de autorización único (`AUTH-P3-*`), confirma con `COMMIT`, e inicializa su marcador de video en MongoDB.
 >
-> Fíjense en la secuencia real que acabamos de ejecutar contra PostgreSQL:
-> 1. **Antes del `BEGIN`**: leemos el estado real del usuario en la base de datos —tiene su plan original y un número exacto de pagos registrados—.
-> 2. **Paso 1 dentro de la transacción abierta**: ejecutamos `UPDATE suscripciones` cambiándolo temporalmente a otro plan. Si consultamos dentro de esa misma transacción (lo que vemos como *'2. En Vuelo'* en la tabla), el usuario **ya figura con el plan cambiado en memoria**, aunque aún no se ha hecho `COMMIT`.
-> 3. **Paso 2 (Fallo inyectado)**: intentamos registrar el pago en la pasarela con un monto inválido de `-$50.00 USD` (o bien apuntando a un `usuario_id` inexistente).
-> 4. En ese instante, el motor relacional bloquea la operación con el error nativo **`SQLSTATE 23514`** (`pagos_monto_check`), aborta toda la transacción y ejecuta **`ROLLBACK`**.
+> Miren a la derecha el **Panel de Evidencia Directa Persistida en Base de Datos**: inmediatamente después del `COMMIT`, el sistema ejecuta un `SELECT` independiente cruzando las cuatro tablas y un `findOne()` en MongoDB, mostrándonos las llaves primarias reales recién creadas (`usuario_id`, `suscripcion_id`, `pago_id`), la hora exacta del servidor y el comando `psql` de auditoría.
 >
-> Miren la fila **'3. Después de ROLLBACK'** en la tabla comparativa: cuando volvemos a consultar la base de datos, **el plan del suscriptor volvió automáticamente a su estado original** y el contador de pagos quedó intacto, con **cero cobros huérfanos y cero cambios parciales**. Eso es **Atomicidad y Consistencia ACID** real funcionando a nivel de motor."
+> Y si justo debajo disparamos la **Prueba de Fallo Bancario (`-$50.00 USD`)**, vemos las tres etapas (**Antes → En Vuelo → Después de `ROLLBACK`**): PostgreSQL intercepta la violación con `SQLSTATE 23514` y revierte automáticamente el cambio previo de suscripción con **cero cobros huérfanos**."
 
-### [14:45 – 16:00] Opción `6`: Reporte Analítico Financiero con `4 INNER JOINs` y Plan `EXPLAIN`
-> *[ACCIÓN EN CONSOLA: Volver al menú, elegir `6` + `Enter`]*
+### [13:15 – 16:00] Pestaña 2: Dashboard Ejecutivo de Negocio Recogiendo la Transacción Almacenada
+> *[ACCIÓN EN PANTALLA: Hacer clic en el botón verde **"📊 Abrir Dashboard de Negocio y Ver Esta Transacción Reflejada →"** (Pestaña 2). Señalar el banner verde, los 5 KPIs, la Fila #1 marcada como `★ NUEVA EN BD` y bajar hacia los 4 gráficos visuales]*
 
 > **Leoniel:**
-> "Y además de la protección transaccional, el modelo relacional nos da una segunda ventaja enorme para el negocio: la **capacidad analítica ad-hoc**.
+> "Ahora pasemos al **Dashboard Ejecutivo del Negocio** en la **Pestaña 2** para responder la pregunta clave de gestión: **¿cómo va el negocio de StreamLab en este instante y cómo impactó la transacción que acabamos de guardar?**
 >
-> En la **Opción 6** ejecutamos un reporte gerencial de recaudación que cruza simultáneamente **4 tablas normalizadas** (`pagos ⋈ suscripciones ⋈ planes ⋈ usuarios`), filtrando pagos aprobados y suscripciones vigentes, y agrupando ingresos totales por Plan y País.
->
-> PostgreSQL resuelve este cruce de miles de registros en apenas **~5 milisegundos**. Y justo debajo imprimimos la salida real del comando `EXPLAIN` del optimizador de consultas: podemos ver cómo PostgreSQL construye tablas *Hash* en memoria (`Hash Join`) sobre `planes`, `suscripciones` y `usuarios`, escanea `pagos` y ejecuta un `GroupAggregate` ordenado por ingresos. Hacer este tipo de cruces relacionales en MongoDB obligaría a encadenar múltiples etapas `$lookup`, que son mucho más costosas en memoria y carecen de garantías de integridad referencial."
+> Fíjense arriba: el Dashboard consulta en vivo ambos motores y **recoge automáticamente desde PostgreSQL la transacción que acabamos de almacenar**:
+> 1. Vemos actualizarse al instante los **5 KPIs ejecutivos**: los **Ingresos Totales Aprobados**, el **Ingreso Mensual Recurrente (MRR)** de la cartera vigente, el total de **Suscriptores Activos** (que acaba de subir en `+1`), el **Ticket Promedio Mensual (ARPU)** y el total de **Streams Activos en MongoDB**.
+> 2. En la tabla central —ordenada por `pago_id DESC`— aparece en la **Fila #1 con la etiqueta `★ NUEVA EN BD`** exactamente el cliente, plan, país, monto y código de autorización que acabamos de registrar hace unos segundos.
+> 3. Y más abajo, el Dashboard cruza ambos mundos en **4 gráficos ejecutivos**: desde **PostgreSQL** obtenemos la participación de ingresos por Plan, la recaudación geográfica por País y el mix de medios de pago; y desde **MongoDB** ejecutamos un *Aggregation Pipeline* sin `JOINs` para visualizar el **Top de Contenidos con mayor audiencia**, el porcentaje promedio de avance y los dispositivos preferidos por los usuarios."
 
 ---
 

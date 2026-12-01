@@ -297,6 +297,8 @@ class StreamLabHandler(BaseHTTPRequestHandler):
                 return self._api_planes()
             if path == "/api/analitica/ingresos":
                 return self._api_analitica_ingresos()
+            if path == "/api/dashboard/negocio":
+                return self._api_dashboard_negocio()
 
             return self._send_json({"ok": False, "error": f"Ruta desconocida: {path}"}, HTTPStatus.NOT_FOUND)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
@@ -323,6 +325,8 @@ class StreamLabHandler(BaseHTTPRequestHandler):
                 return self._api_rafaga(body)
             if path == "/api/pagos/cambiar-plan":
                 return self._api_cambiar_plan(body)
+            if path == "/api/transaccion/alta-suscriptor":
+                return self._api_alta_suscriptor(body)
             if path == "/api/pagos/simular-fallo-acid":
                 return self._api_simular_fallo_acid(body)
             if path == "/api/benchmark/ejecutar":
@@ -786,7 +790,31 @@ class StreamLabHandler(BaseHTTPRequestHandler):
 
             pg_conn.commit()
             pasos_tx.append("COMMIT; -- Transacción ACID confirmada con durabilidad en WAL")
+
+            # Verificación post-COMMIT leyendo el registro real almacenado en PostgreSQL
+            with pg_conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT pg.pago_id, pg.codigo_autorizacion, pg.monto, pg.moneda, pg.metodo_pago,
+                           pg.estado_pago, pg.fecha_pago, u.usuario_id, u.nombre_completo, u.email,
+                           u.pais, s.suscripcion_id, s.estado_suscripcion, s.fecha_renovacion,
+                           p.plan_id, p.codigo AS plan_codigo, p.nombre AS plan_nombre
+                    FROM pagos pg
+                    INNER JOIN suscripciones s ON pg.suscripcion_id = s.suscripcion_id
+                    INNER JOIN planes p ON s.plan_id = p.plan_id
+                    INNER JOIN usuarios u ON pg.usuario_id = u.usuario_id
+                    WHERE pg.pago_id = %s;
+                    """,
+                    (pago["pago_id"],),
+                )
+                evidencia_sql = dict(cur.fetchone())
+
             lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            cmd_psql = (
+                f'docker exec -it streamlab-postgres psql -U streamlab_user -d streamlab_relacional '
+                f'-c "SELECT pago_id, usuario_id, monto, metodo_pago, estado_pago, codigo_autorizacion, fecha_pago '
+                f"FROM pagos WHERE codigo_autorizacion = '{cod_auth}';\""
+            )
 
             return self._send_json(
                 {
@@ -794,6 +822,8 @@ class StreamLabHandler(BaseHTTPRequestHandler):
                     "mensaje": f"Plan actualizado a {plan['nombre']} y pago aprobado ({cod_auth})",
                     "pago": pago,
                     "nuevo_plan": dict(plan),
+                    "evidencia_sql": evidencia_sql,
+                    "comando_verificacion_psql": cmd_psql,
                     "latencia_tx_ms": lat_ms,
                     "traza_sql": pasos_tx,
                 }
@@ -996,6 +1026,358 @@ class StreamLabHandler(BaseHTTPRequestHandler):
                 "resumen_por_plan": por_plan,
                 "detalle_pais_plan": filas[:18],
                 "explain_postgres": explain_plan,
+            }
+        )
+
+    def _api_alta_suscriptor(self, body: dict):
+        """
+        Interfaz de Transaccionalidad Completa (Presentación 3):
+        Registra un nuevo suscriptor + suscripción + pago aprobado en una transacción ACID en PostgreSQL,
+        registra opcionalmente su primera reproducción activa en MongoDB, y devuelve la evidencia
+        leída directamente de ambos motores tras el COMMIT.
+        """
+        nombre = str(body.get("nombre_completo") or "").strip()
+        email = str(body.get("email") or "").strip().lower()
+        pais = str(body.get("pais") or "Chile").strip()
+        plan_id = int(body.get("plan_id") or 3)
+        metodo_pago = str(body.get("metodo_pago") or "TARJETA_CREDITO").strip().upper()
+        contenido_id = str(body.get("contenido_inicial_id") or "CNT-0001").strip().upper()
+        dispositivo = str(body.get("dispositivo") or "SmartTV-Samsung").strip()
+
+        if len(nombre) < 3:
+            return self._send_json(
+                {"ok": False, "error": "Ingresa un nombre completo válido (mínimo 3 caracteres)."},
+                HTTPStatus.BAD_REQUEST,
+            )
+        if "@" not in email or "." not in email:
+            return self._send_json(
+                {"ok": False, "error": "Ingresa un correo electrónico válido."},
+                HTTPStatus.BAD_REQUEST,
+            )
+
+        pg_conn = get_pg_conn()
+        mongo_db = get_mongo_db()
+        traza_sql = []
+        t0 = time.perf_counter()
+
+        try:
+            traza_sql.append("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED;")
+            with pg_conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM planes WHERE plan_id = %s;", (plan_id,))
+                plan = cur.fetchone()
+                if not plan:
+                    pg_conn.rollback()
+                    return self._send_json({"ok": False, "error": "El plan seleccionado no existe."}, HTTPStatus.BAD_REQUEST)
+
+                cur.execute("SELECT COALESCE(MAX(usuario_id), 0) + 1 AS next_uid FROM usuarios;")
+                nuevo_uid = int(cur.fetchone()["next_uid"])
+
+                cur.execute(
+                    """
+                    INSERT INTO usuarios (usuario_id, nombre_completo, email, pais, estado_cuenta)
+                    VALUES (%s, %s, %s, %s, 'ACTIVO')
+                    RETURNING usuario_id, nombre_completo, email, pais, fecha_registro, estado_cuenta;
+                    """,
+                    (nuevo_uid, nombre, email, pais),
+                )
+                usr_row = dict(cur.fetchone())
+                traza_sql.append(
+                    f"INSERT INTO usuarios (usuario_id={nuevo_uid}, nombre='{nombre}', email='{email}', pais='{pais}');"
+                )
+
+                # Sincronizar secuencia de suscripciones por seguridad tras cargas masivas con IDs explícitos
+                cur.execute(
+                    "SELECT setval(pg_get_serial_sequence('suscripciones', 'suscripcion_id'), COALESCE((SELECT MAX(suscripcion_id) FROM suscripciones), 1));"
+                )
+                cur.execute(
+                    """
+                    INSERT INTO suscripciones (usuario_id, plan_id, fecha_inicio, fecha_renovacion, renovacion_automatica, estado_suscripcion)
+                    VALUES (%s, %s, CURRENT_DATE, CURRENT_DATE + INTERVAL '30 days', TRUE, 'VIGENTE')
+                    RETURNING suscripcion_id, usuario_id, plan_id, fecha_inicio, fecha_renovacion, estado_suscripcion;
+                    """,
+                    (nuevo_uid, plan_id),
+                )
+                sub_row = dict(cur.fetchone())
+                traza_sql.append(
+                    f"INSERT INTO suscripciones (suscripcion_id={sub_row['suscripcion_id']}, usuario_id={nuevo_uid}, plan_id={plan_id});"
+                )
+
+                cod_auth = f"AUTH-P3-{uuid.uuid4().hex[:8].upper()}"
+                cur.execute(
+                    """
+                    INSERT INTO pagos (suscripcion_id, usuario_id, monto, moneda, metodo_pago, estado_pago, codigo_autorizacion)
+                    VALUES (%s, %s, %s, 'USD', %s, 'APROBADO', %s)
+                    RETURNING pago_id, suscripcion_id, usuario_id, monto, moneda, metodo_pago, estado_pago, codigo_autorizacion, fecha_pago;
+                    """,
+                    (sub_row["suscripcion_id"], nuevo_uid, plan["precio_mensual"], metodo_pago, cod_auth),
+                )
+                pago_row = dict(cur.fetchone())
+                traza_sql.append(
+                    f"INSERT INTO pagos (pago_id={pago_row['pago_id']}, monto={plan['precio_mensual']}, metodo='{metodo_pago}', codigo='{cod_auth}');"
+                )
+
+                cur.execute(
+                    "SELECT contenido_id, titulo, tipo, genero, duracion_total_seg FROM catalogo_contenidos WHERE contenido_id = %s;",
+                    (contenido_id,),
+                )
+                meta_contenido = cur.fetchone()
+
+            pg_conn.commit()
+            traza_sql.append("COMMIT; -- Alta de cliente, suscripción y pago persistidos atómicamente en PostgreSQL")
+
+            # Lectura independiente post-COMMIT como evidencia fehaciente en BD relacional
+            with pg_conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT u.usuario_id, u.nombre_completo, u.email, u.pais, u.estado_cuenta,
+                           s.suscripcion_id, s.estado_suscripcion, s.fecha_inicio, s.fecha_renovacion,
+                           p.plan_id, p.nombre AS plan_nombre, p.calidad_maxima,
+                           pg.pago_id, pg.monto, pg.moneda, pg.metodo_pago, pg.estado_pago, pg.codigo_autorizacion, pg.fecha_pago
+                    FROM pagos pg
+                    INNER JOIN suscripciones s ON pg.suscripcion_id = s.suscripcion_id
+                    INNER JOIN planes p ON s.plan_id = p.plan_id
+                    INNER JOIN usuarios u ON pg.usuario_id = u.usuario_id
+                    WHERE pg.pago_id = %s;
+                    """,
+                    (pago_row["pago_id"],),
+                )
+                evidencia_sql = dict(cur.fetchone())
+
+            # Registrar evento inicial de reproducción en MongoDB si se seleccionó un contenido válido
+            evidencia_mongo = None
+            if meta_contenido:
+                dur = int(meta_contenido["duracion_total_seg"])
+                seg_ini = min(420, max(60, dur // 8))
+                pct_ini = round((seg_ini / max(1, dur)) * 100.0, 2)
+                ahora_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                calidad_auto = "4K Ultra HD" if plan_id in (3, 4) else ("1080p Full HD" if plan_id == 2 else "720p HD")
+                doc_inicial = {
+                    "usuario_id": nuevo_uid,
+                    "contenido_id": meta_contenido["contenido_id"],
+                    "titulo_contenido": meta_contenido["titulo"],
+                    "tipo": meta_contenido["tipo"],
+                    "genero": meta_contenido["genero"],
+                    "segundo_actual": seg_ini,
+                    "duracion_total_seg": dur,
+                    "porcentaje_avance": pct_ini,
+                    "dispositivo": dispositivo,
+                    "calidad_stream": calidad_auto,
+                    "ultima_actualizacion": ahora_utc,
+                }
+                col_m = mongo_db["historial_reproducciones"]
+                col_m.update_one(
+                    {"usuario_id": nuevo_uid, "contenido_id": meta_contenido["contenido_id"]},
+                    {"$set": doc_inicial},
+                    upsert=True,
+                )
+                evidencia_mongo = col_m.find_one(
+                    {"usuario_id": nuevo_uid, "contenido_id": meta_contenido["contenido_id"]},
+                    {"_id": 0},
+                )
+
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            cmd_psql = (
+                f'docker exec -it streamlab-postgres psql -U streamlab_user -d streamlab_relacional '
+                f'-c "SELECT u.usuario_id, u.nombre_completo, p.nombre AS plan, pg.pago_id, pg.monto, pg.codigo_autorizacion, pg.fecha_pago '
+                f"FROM pagos pg JOIN suscripciones s ON pg.suscripcion_id=s.suscripcion_id "
+                f"JOIN planes p ON s.plan_id=p.plan_id JOIN usuarios u ON pg.usuario_id=u.usuario_id "
+                f"WHERE pg.pago_id = {pago_row['pago_id']};\""
+            )
+            cmd_mongo = (
+                f'docker exec -it streamlab-mongo mongosh -u streamlab_admin -p streamlab_pass '
+                f'--authenticationDatabase admin streamlab_nosql --eval '
+                f'"db.historial_reproducciones.findOne({{usuario_id: {nuevo_uid}}}, {{_id: 0}})"'
+            )
+
+            return self._send_json(
+                {
+                    "ok": True,
+                    "mensaje": f"Suscriptor #{nuevo_uid} ({nombre}) creado con pago aprobado {cod_auth}",
+                    "usuario": usr_row,
+                    "suscripcion": sub_row,
+                    "pago": pago_row,
+                    "evidencia_sql": evidencia_sql,
+                    "evidencia_mongo": evidencia_mongo,
+                    "comando_verificacion_psql": cmd_psql,
+                    "comando_verificacion_mongosh": cmd_mongo,
+                    "traza_sql": traza_sql,
+                    "latencia_tx_ms": lat_ms,
+                }
+            )
+        except Exception as exc:
+            pg_conn.rollback()
+            return self._send_json(
+                {"ok": False, "error": decodificar_excepcion_pg(exc), "traza_sql": traza_sql},
+                HTTPStatus.BAD_REQUEST,
+            )
+
+    def _api_dashboard_negocio(self):
+        """
+        Dashboard Ejecutivo de Negocio (Presentación 3):
+        Consolida en tiempo real los indicadores comerciales de PostgreSQL (MRR, ingresos totales,
+        ARPU, desglose por plan, país, método de pago y últimas transacciones almacenadas) junto con
+        las métricas de consumo y engagement en MongoDB (Aggregation Pipeline sobre reproducciones).
+        """
+        pg_conn = get_pg_conn()
+        mongo_db = get_mongo_db()
+
+        t0_pg = time.perf_counter()
+        with pg_conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM usuarios WHERE estado_cuenta = 'ACTIVO') AS usuarios_activos,
+                    (SELECT COUNT(*) FROM suscripciones WHERE estado_suscripcion = 'VIGENTE') AS suscripciones_vigentes,
+                    (SELECT COUNT(*) FROM pagos WHERE estado_pago = 'APROBADO') AS pagos_aprobados,
+                    (SELECT COALESCE(SUM(monto), 0) FROM pagos WHERE estado_pago = 'APROBADO') AS ingresos_totales_usd,
+                    (SELECT COALESCE(SUM(p.precio_mensual), 0)
+                     FROM suscripciones s INNER JOIN planes p ON s.plan_id = p.plan_id
+                     WHERE s.estado_suscripcion = 'VIGENTE') AS mrr_usd;
+                """
+            )
+            kpis_pg = dict(cur.fetchone())
+            u_act = max(1, int(kpis_pg["usuarios_activos"]))
+            kpis_pg["arpu_usd"] = round(float(kpis_pg["mrr_usd"]) / u_act, 2)
+
+            # 1. Ingresos y suscriptores por plan
+            cur.execute(
+                """
+                SELECT
+                    p.plan_id,
+                    p.nombre AS plan,
+                    p.precio_mensual,
+                    COUNT(DISTINCT s.usuario_id) AS suscriptores,
+                    COUNT(pg.pago_id) AS cobros,
+                    COALESCE(SUM(pg.monto), 0) AS ingresos_usd
+                FROM planes p
+                LEFT JOIN suscripciones s ON p.plan_id = s.plan_id AND s.estado_suscripcion = 'VIGENTE'
+                LEFT JOIN pagos pg ON s.suscripcion_id = pg.suscripcion_id AND pg.estado_pago = 'APROBADO'
+                GROUP BY p.plan_id, p.nombre, p.precio_mensual
+                ORDER BY ingresos_usd DESC;
+                """
+            )
+            por_plan = [dict(r) for r in cur.fetchall()]
+
+            # 2. Ingresos y clientes por país
+            cur.execute(
+                """
+                SELECT
+                    u.pais,
+                    COUNT(DISTINCT u.usuario_id) AS usuarios,
+                    COUNT(pg.pago_id) AS cobros,
+                    COALESCE(SUM(pg.monto), 0) AS ingresos_usd
+                FROM usuarios u
+                INNER JOIN pagos pg ON u.usuario_id = pg.usuario_id
+                WHERE pg.estado_pago = 'APROBADO'
+                GROUP BY u.pais
+                ORDER BY ingresos_usd DESC;
+                """
+            )
+            por_pais = [dict(r) for r in cur.fetchall()]
+
+            # 3. Mix por método de pago
+            cur.execute(
+                """
+                SELECT
+                    metodo_pago,
+                    COUNT(pago_id) AS transacciones,
+                    COALESCE(SUM(monto), 0) AS ingresos_usd
+                FROM pagos
+                WHERE estado_pago = 'APROBADO'
+                GROUP BY metodo_pago
+                ORDER BY ingresos_usd DESC;
+                """
+            )
+            por_metodo = [dict(r) for r in cur.fetchall()]
+
+            # 4. Últimas 12 transacciones almacenadas en PostgreSQL (recoge al instante el alta/cambio recién hecho)
+            cur.execute(
+                """
+                SELECT
+                    pg.pago_id,
+                    pg.codigo_autorizacion,
+                    pg.monto,
+                    pg.moneda,
+                    pg.metodo_pago,
+                    pg.estado_pago,
+                    pg.fecha_pago,
+                    u.usuario_id,
+                    u.nombre_completo,
+                    u.email,
+                    u.pais,
+                    p.nombre AS plan_nombre
+                FROM pagos pg
+                INNER JOIN suscripciones s ON pg.suscripcion_id = s.suscripcion_id
+                INNER JOIN planes p ON s.plan_id = p.plan_id
+                INNER JOIN usuarios u ON pg.usuario_id = u.usuario_id
+                ORDER BY pg.pago_id DESC
+                LIMIT 12;
+                """
+            )
+            ultimas_tx = [dict(r) for r in cur.fetchall()]
+        lat_pg_ms = round((time.perf_counter() - t0_pg) * 1000.0, 2)
+
+        # 5. Métricas de Engagement desde MongoDB (Aggregation Framework)
+        t0_mg = time.perf_counter()
+        col = mongo_db["historial_reproducciones"]
+        total_streams = col.count_documents({})
+
+        top_contenidos = list(
+            col.aggregate(
+                [
+                    {
+                        "$group": {
+                            "_id": "$contenido_id",
+                            "titulo": {"$first": "$titulo_contenido"},
+                            "tipo": {"$first": "$tipo"},
+                            "genero": {"$first": "$genero"},
+                            "espectadores": {"$sum": 1},
+                            "avance_promedio": {"$avg": "$porcentaje_avance"},
+                        }
+                    },
+                    {"$sort": {"espectadores": -1}},
+                    {"$limit": 6},
+                ]
+            )
+        )
+        for tc in top_contenidos:
+            tc["contenido_id"] = tc.pop("_id")
+            tc["avance_promedio"] = round(float(tc.get("avance_promedio") or 0), 1)
+
+        por_dispositivo = list(
+            col.aggregate(
+                [
+                    {"$group": {"_id": "$dispositivo", "streams": {"$sum": 1}}},
+                    {"$sort": {"streams": -1}},
+                ]
+            )
+        )
+        for pd in por_dispositivo:
+            pd["dispositivo"] = pd.pop("_id")
+
+        ultimas_reproducciones = list(
+            col.find({}, {"_id": 0}).sort("ultima_actualizacion", -1).limit(8)
+        )
+        lat_mg_ms = round((time.perf_counter() - t0_mg) * 1000.0, 2)
+
+        return self._send_json(
+            {
+                "ok": True,
+                "latencia_pg_ms": lat_pg_ms,
+                "latencia_mongo_ms": lat_mg_ms,
+                "kpis": {
+                    **kpis_pg,
+                    "reproducciones_activas_nosql": total_streams,
+                },
+                "por_plan": por_plan,
+                "por_pais": por_pais,
+                "por_metodo_pago": por_metodo,
+                "ultimas_transacciones_bd": ultimas_tx,
+                "engagement_nosql": {
+                    "top_contenidos": top_contenidos,
+                    "por_dispositivo": por_dispositivo,
+                    "ultimas_reproducciones": ultimas_reproducciones,
+                },
             }
         )
 
